@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 
 	l "open-hah-cookbook/internal/logger"
@@ -111,6 +112,93 @@ func (sr *RecipesAPIServer) ExportHandler(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Length", strconv.Itoa(data.Len()))
 
 	data.WriteTo(w)
+}
+
+func (sr *RecipesAPIServer) ByIdsHandler(w http.ResponseWriter, r *http.Request) {
+	idsParam := r.URL.Query().Get("ids")
+	if idsParam == "" {
+		WriteJSON(w, http.StatusBadRequest, H{"error": "empty ids parameter"})
+		return
+	}
+
+	parts := strings.Split(idsParam, ",")
+	ids := make([]int, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		id, err := strconv.Atoi(p)
+		if err != nil {
+			WriteJSON(w, http.StatusBadRequest, H{"error": fmt.Sprintf("invalid id: '%s'", p)})
+			return
+		}
+		ids = append(ids, id)
+	}
+
+	if len(ids) == 0 {
+		WriteJSON(w, http.StatusBadRequest, H{"error": "no valid ids provided"})
+		return
+	}
+
+	if len(ids) > 500 {
+		WriteJSON(w, http.StatusBadRequest, H{"error": "too many ids, max 500"})
+		return
+	}
+
+	recipes, err := sr.Storage.GetRecipesByIds(ids)
+	if err != nil {
+		WriteJSON(w, http.StatusInternalServerError, H{"error": err.Error()})
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, recipes)
+}
+
+func (sr *RecipesAPIServer) AutocompleteNamesHandler(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	if q == "" {
+		WriteJSON(w, http.StatusBadRequest, H{"error": "empty query"})
+		return
+	}
+
+	limit := 20
+	if lim := r.URL.Query().Get("limit"); lim != "" {
+		if parsed, err := strconv.Atoi(lim); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	results, err := sr.Storage.AutocompleteNames(q, limit)
+	if err != nil {
+		WriteJSON(w, http.StatusInternalServerError, H{"error": err.Error()})
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, results)
+}
+
+func (sr *RecipesAPIServer) AutocompleteIngredientsHandler(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	if q == "" {
+		WriteJSON(w, http.StatusBadRequest, H{"error": "empty query"})
+		return
+	}
+
+	limit := 20
+	if lim := r.URL.Query().Get("limit"); lim != "" {
+		if parsed, err := strconv.Atoi(lim); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	results, err := sr.Storage.AutocompleteIngredients(q, limit)
+	if err != nil {
+		WriteJSON(w, http.StatusInternalServerError, H{"error": err.Error()})
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, results)
 }
 
 func TODOHandler(w http.ResponseWriter, r *http.Request) {

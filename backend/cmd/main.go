@@ -136,6 +136,9 @@ func main() {
 	for name, recipeServer := range recipeServers {
 		// .../api/[cookbook version]/... with USER auth
 		rootMux.HandleFunc(fmt.Sprintf("GET /api/%s/recipes", name), recipeServer.FilteredQueryHandler)
+		rootMux.HandleFunc(fmt.Sprintf("GET /api/%s/recipes/by-ids", name), recipeServer.ByIdsHandler)
+		rootMux.HandleFunc(fmt.Sprintf("GET /api/%s/autocomplete/names", name), recipeServer.AutocompleteNamesHandler)
+		rootMux.HandleFunc(fmt.Sprintf("GET /api/%s/autocomplete/ingredients", name), recipeServer.AutocompleteIngredientsHandler)
 		rootMux.HandleFunc(fmt.Sprintf("GET /api/%s/export", name), recipeServer.ExportHandler)
 
 		// Users can send recipes only to non-archived cookbooks

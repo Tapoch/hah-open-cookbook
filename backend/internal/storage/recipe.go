@@ -745,6 +745,198 @@ func parseFepValue(fep any) float32 {
 	return fepValue
 }
 
+func (st *Storage) GetRecipesByIds(ids []int) ([]FoodRecipe, error) {
+	if len(ids) == 0 {
+		return []FoodRecipe{}, nil
+	}
+
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+
+	query := fmt.Sprintf(`
+		SELECT
+		r.id,
+		r.created_at,
+		r.energy,
+		r.hunger,
+		r.name,
+		r.resource,
+
+		(
+		COALESCE(r.str1, 0) + COALESCE(r.str2, 0) +
+		COALESCE(r.agi1, 0) + COALESCE(r.agi2, 0) +
+		COALESCE(r.int1, 0) + COALESCE(r.int2, 0) +
+		COALESCE(r.con1, 0) + COALESCE(r.con2, 0) +
+		COALESCE(r.prc1, 0) + COALESCE(r.prc2, 0) +
+		COALESCE(r.csm1, 0) + COALESCE(r.csm2, 0) +
+		COALESCE(r.dex1, 0) + COALESCE(r.dex2, 0) +
+		COALESCE(r.wil1, 0) + COALESCE(r.wil2, 0) +
+		COALESCE(r.psy1, 0) + COALESCE(r.psy2, 0)
+		) as total,
+
+		CASE
+			WHEN COUNT(i.id) > 0 THEN
+				json_group_array(
+					json_object(
+						'name', i.name,
+						'percentage', i.rate
+					)
+				)
+			ELSE json_array()
+		END as ingredients,
+
+		COALESCE(r.str1, 0) as str1,
+		COALESCE(r.str2, 0) as str2,
+		COALESCE(r.agi1, 0) as agi1,
+		COALESCE(r.agi2, 0) as agi2,
+		COALESCE(r.int1, 0) as int1,
+		COALESCE(r.int2, 0) as int2,
+		COALESCE(r.con1, 0) as con1,
+		COALESCE(r.con2, 0) as con2,
+		COALESCE(r.prc1, 0) as prc1,
+		COALESCE(r.prc2, 0) as prc2,
+		COALESCE(r.csm1, 0) as csm1,
+		COALESCE(r.csm2, 0) as csm2,
+		COALESCE(r.dex1, 0) as dex1,
+		COALESCE(r.dex2, 0) as dex2,
+		COALESCE(r.wil1, 0) as wil1,
+		COALESCE(r.wil2, 0) as wil2,
+		COALESCE(r.psy1, 0) as psy1,
+		COALESCE(r.psy2, 0) as psy2
+
+		FROM recipes r
+		LEFT JOIN ingredients i ON r.id = i.recipe
+		WHERE r.id IN (%s)
+		GROUP BY r.id, r.created_at, r.energy, r.hunger, r.name, r.resource,
+				r.str1, r.str2, r.agi1, r.agi2, r.int1, r.int2,
+				r.con1, r.con2, r.prc1, r.prc2, r.csm1, r.csm2,
+				r.dex1, r.dex2, r.wil1, r.wil2, r.psy1, r.psy2
+		ORDER BY r.id`, strings.Join(placeholders, ","))
+
+	result, err := st.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	columns, err := result.Columns()
+	if err != nil {
+		return nil, err
+	}
+
+	const fepAlign = 8
+	recipes := make([]FoodRecipe, 0)
+
+	for result.Next() {
+		var id int
+		var energy int
+		var createdAt time.Time
+		var hunger float32
+		var total float32
+		var name string
+		var resource string
+		var ingredients string
+
+		feps := make([]any, len(columns)-fepAlign)
+		fepsPtrs := make([]any, len(columns)-fepAlign)
+		for i := range columns[fepAlign:] {
+			fepsPtrs[i] = &feps[i]
+		}
+
+		scanPtrs := append([]any{&id, &createdAt, &energy, &hunger, &name, &resource, &total, &ingredients}, fepsPtrs...)
+		err := result.Scan(scanPtrs...)
+		if err != nil {
+			return nil, err
+		}
+
+		var fi []FoodIngredient
+		if err := json.Unmarshal([]byte(ingredients), &fi); err != nil {
+			return nil, err
+		}
+
+		var rc FoodRecipe
+		rc.Id = id
+		rc.ItemName = name
+		rc.ResourceName = resource
+		rc.Energy = energy
+		rc.Hunger = hunger
+		rc.Ingredients = fi
+		rc.CreatedAt = &createdAt
+
+		fp := make([]FoodFEP, 0)
+		for i, col := range columns[fepAlign:] {
+			v := parseFepValue(feps[i])
+			if v > 0 {
+				fp = append(fp, FoodFEP{col, v})
+			}
+		}
+
+		rc.FEPs = fp
+		recipes = append(recipes, rc)
+	}
+
+	return recipes, nil
+}
+
+type AutocompleteResult struct {
+	Value string `json:"value"`
+}
+
+func (st *Storage) AutocompleteNames(q string, limit int) ([]AutocompleteResult, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+
+	rows, err := st.db.Query(
+		"SELECT DISTINCT name FROM recipes WHERE name LIKE CONCAT('%', ?, '%') LIMIT ?",
+		q, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	results := make([]AutocompleteResult, 0)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		results = append(results, AutocompleteResult{Value: name})
+	}
+
+	return results, nil
+}
+
+func (st *Storage) AutocompleteIngredients(q string, limit int) ([]AutocompleteResult, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+
+	rows, err := st.db.Query(
+		"SELECT DISTINCT name FROM ingredients WHERE name LIKE CONCAT('%', ?, '%') LIMIT ?",
+		q, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	results := make([]AutocompleteResult, 0)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		results = append(results, AutocompleteResult{Value: name})
+	}
+
+	return results, nil
+}
+
 func parseFilter(filterString string) ([]filter.Condition, error) {
 	ex := filter.NewExpectations()
 	for _, s := range Shortcuts {
@@ -752,6 +944,7 @@ func parseFilter(filterString string) ([]filter.Condition, error) {
 	}
 	ex.SetTypes("hunger", "float")
 	ex.SetTypes("total", "int", "float")
+	ex.SetTypes("feph", "int", "float")
 	ex.SetTypes("energy", "int")
 	ex.SetTypes("name", "string")
 	ex.SetTypes("from", "string_list")
